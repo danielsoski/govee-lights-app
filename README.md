@@ -61,6 +61,7 @@ Then open `http://<this computer's IP>:8765`. `--network host` is needed so the 
 | Tested | H805D | Per-bulb effects (132 bulbs, each its own color), paint, power, brightness, timers. |
 | Tested | H608B, H612B, H16C0, H61D3, H610A, H6056 | Per-bulb paint, power, brightness. Bulb counts and what was seen are in [models.json](models.json) and [docs/protocol.md](docs/protocol.md). |
 | Should work | H619A | Per-bulb effects (20 color slots) from [OpenRGB's model table](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Controllers/GoveeController/RGBController_Govee.cpp#L38-L58); not tested on real hardware. |
+| Tested | H7038 (Outdoor String Lights 2, 96 ft) | Per-bulb Paint and moving effects across all 30 bulbs. |
 | Untested | 93 more models in [models.json](models.json) | Basic, until you turn on **Try untested models** in **Settings**. Then per-bulb effects with a bulb count taken from another project, which may be wrong. |
 | Basic | Other models with LAN Control | On/off, brightness, one solid color and timers. |
 
@@ -68,7 +69,7 @@ Govee's [LAN guide](https://app-h5.govee.com/user-manual/wlan-guide) lists most 
 
 ### Help test a model
 
-[models.json](models.json) has a bulb count for 101 models, one per line. Seven were watched working on real lights. The rest come from other open-source projects and nobody has confirmed them here; two that were checked turned out wrong (the H61D3 was listed as 15 and is 7, the H6056 as 6 and is 12).
+[models.json](models.json) has a bulb count for 102 models, one per line. Eight were watched working on real lights. The rest come from other open-source projects and nobody has confirmed them here; two that were checked turned out wrong (the H61D3 was listed as 15 and is 7, the H6056 as 6 and is 12).
 
 If your model is listed as `untested`:
 
@@ -79,7 +80,7 @@ If your model is listed as `untested`:
 
 If your model is not listed at all, a report with the count that worked adds it.
 
-The untested counts are taken from the mined device portfolio in [Suffuse](https://github.com/andyed/suffuse), which records where each one came from. A count you confirm or correct here is worth reporting there too.
+Most untested counts are taken from the mined device portfolio in [Suffuse](https://github.com/andyed/suffuse), which records where each one came from. A count you confirm or correct here is worth reporting there too.
 
 ## Uninstall
 

@@ -89,7 +89,7 @@ class ModelChecks(unittest.TestCase):
             self.assertIn(m["source"], ("hardware", "signalrgb", "govee-local-api", "openrgb", "user-report"), sku)
             self.assertEqual(m["status"] == "tested", m["source"] == "hardware", sku)
             self.assertEqual("tested" in m, m["status"] == "tested", sku)  # a tested model says when
-        for sku, n in (("H805D", 132), ("H619A", 20), ("H608B", 15), ("H612B", 10), ("H16C0", 7), ("H61D3", 7), ("H6056", 12)):
+        for sku, n in (("H805D", 132), ("H619A", 20), ("H608B", 15), ("H612B", 10), ("H16C0", 7), ("H61D3", 7), ("H6056", 12), ("H7038", 30)):
             app.add_light(sku, sku, sku, "192.168.0.20")
             self.assertEqual(app.capability(sku), dict(bulbs=n, razer=True))
             self.assertEqual(app.razer_frame(app.render(app.st[sku], 1, n))[:6], [0xBB, (2 + 3 * n) >> 8, (2 + 3 * n) & 255, 0xB0, 0, n])

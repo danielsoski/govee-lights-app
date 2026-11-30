@@ -1,7 +1,7 @@
 {
   "about": "Per-bulb slot counts for Govee lights over the LAN razer stream, one model per line. status tested = someone watched it work on real hardware; untested = the count comes from another project and nobody has confirmed it here. A wrong count can show one flat color, stretch, or go dark. See 'Help test a model' in README.md.",
   "collected": "2026-09-06",
-  "maintained": "The untested counts come from the mined device portfolio in Suffuse, https://github.com/andyed/suffuse (assets/device-portfolio.json), which keeps each source's claim per model and records hardware corrections. A count confirmed or corrected here is worth reporting there too.",
+  "maintained": "Most untested counts come from the mined device portfolio in Suffuse, https://github.com/andyed/suffuse (assets/device-portfolio.json), which keeps each source's claim per model and records hardware corrections. A count confirmed or corrected here is worth reporting there too.",
   "sources": {
       "hardware": "Seen on a real light. The entry's tested field says when and on which firmware.",
       "signalrgb": "https://github.com/RobThePCGuy/SignalRGB-Govee-Network-Plugin at 8b4e36d: the LED counts it streams over razer.",
@@ -83,6 +83,7 @@
     "H7025": {"slots": 15, "status": "untested", "name": "LED Bulb String Lights", "source": "govee-local-api", "govee_lists_razer": true},
     "H7026": {"slots": 30, "status": "untested", "name": "Outdoor Clear Bulb String Lights", "source": "govee-local-api", "govee_lists_razer": true},
     "H702A": {"slots": 15, "status": "untested", "source": "signalrgb"},
+    "H7038": {"slots": 30, "status": "tested", "name": "Outdoor String Lights 2 (96 ft)", "source": "hardware", "tested": "2026-11-29, Govee Home FW Version 1.02.03", "note": "Per-bulb Paint and moving effects worked across both 15-bulb strands over LAN razer."},
     "H7039": {"slots": 45, "status": "untested", "name": "LED Bulb String Lights", "source": "signalrgb"},
     "H7052": {"slots": 15, "status": "untested", "name": "15m Outdoor Ground Lights", "source": "govee-local-api"},
     "H705D": {"slots": 9, "status": "untested", "name": "15m Permanent Outdoor Lights 2", "source": "govee-local-api"},
