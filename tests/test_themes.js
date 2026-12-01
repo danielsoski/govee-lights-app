@@ -11,6 +11,7 @@ const state = {lights:{a:copy(theme), b:copy(theme)}};
 let posts = [];
 const context = {$, state, light:'all', ids:()=>Object.keys(state.lights), lead:()=>context.light === 'all' ? 'a' : context.light,
   cur:()=>state.lights[context.light === 'all' ? 'a' : context.light], where:()=>context.light,
+  canLook:()=>true,
   same:(a,b)=>JSON.stringify(a) === JSON.stringify(b),
   set:async settings => { for (const key of context.light === 'all' ? Object.keys(state.lights) : [context.light]) Object.assign(state.lights[key], copy(settings)); return {ok:true}; },
   post:async (path,body,message) => {

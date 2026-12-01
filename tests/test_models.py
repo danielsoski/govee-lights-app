@@ -115,7 +115,7 @@ class ModelChecks(unittest.TestCase):
             app.push(sku, dict(effect="solid", colors=[[9, 8, 7]]))
             with patch.object(app, "send") as send:
                 app.set_try_untested(True)
-                self.assertIn(unittest.mock.call(sku, "razer", {"pt": app.ARM_PT}), send.call_args_list)  # per-bulb mode on
+            self.assertIn((sku, "razer", {"pt": app.ARM_PT}), [call.args for call in send.call_args_list])  # per-bulb mode on
             n = app.UNTESTED[sku]
             self.assertEqual(app.capability(sku), dict(bulbs=n, razer=True))
             self.assertEqual(len(app.st[sku]["frame"]), n)

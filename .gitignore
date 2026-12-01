@@ -3,6 +3,8 @@
 __pycache__/
 node_modules/
 .server-term
+.last-update-check
+.update-available
 state.json
 state.tmp
 state-scenes.json

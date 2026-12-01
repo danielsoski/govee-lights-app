@@ -38,7 +38,7 @@ Add, rename or remove lights later with **Manage lights** at the top of the page
 
 ## Keep it running (Raspberry Pi)
 
-Timers and effects stop when your computer sleeps. A Raspberry Pi (3, 4, 5 or Zero 2 W) on your Wi-Fi can run Lights all the time.
+App timers and streamed effects stop when your computer sleeps. A Raspberry Pi (3, 4, 5 or Zero 2 W) on your Wi-Fi can run Lights all the time.
 
 1. Set up the Pi with Raspberry Pi OS and connect it to the same Wi-Fi as your lights.
 2. On the Pi, run the Mac/Linux install command above.
@@ -55,6 +55,8 @@ docker run -d --name govee-lights --restart unless-stopped --network host \
 Then open `http://<this computer's IP>:8765`. `--network host` is needed so the app can find lights on your Wi-Fi, and only works on Linux. Set `TZ` to your time zone so timers run at the right time. Your lights, themes and timers are kept in the `govee-lights` volume. Update by pulling the image again; in Docker the app shows a new release but can't install it.
 
 ## Supported lights
+
+This table covers the default Razer and basic LAN controls.
 
 | Level | Model | What works |
 | --- | --- | --- |
@@ -84,6 +86,25 @@ If your model is not listed at all, a report with the count that worked adds it.
 
 Most untested counts are taken from the mined device portfolio in [Suffuse](https://github.com/andyed/suffuse), which records where each one came from. A count you confirm or correct here is worth reporting there too.
 
+## Native Static LAN Control (Experimental)
+
+1. Enable **LAN Control** on the controller in Govee Home, then add the light with **Settings → Manage lights**.
+2. Turn on **Native Static LAN Control (Experimental)** in **Settings → App**, below **Extra dim**. The switch is off by default and the app remembers your choice. The H7038 Outdoor String Lights 2 has a verified native profile for all 30 bulbs. To try the 73 untested native profiles, including the 15-segment H616D, enable **Try untested models**. This preference applies to the selected backend and carries over when you switch. The app identifies other models with no native profile in the light picker’s Live panel.
+3. In **Control**, choose **Solid** for one RGB color on every bulb, **Pattern** to repeat your palette, or select bulbs and use **Paint**. Shift-click selects a range, and **Every 2nd** selects alternating bulbs. Use the hex color field for exact RGB values. Existing static themes work in both modes, and **Save as theme** saves the current look.
+4. Live edits are debounced. Click **Apply** to turn the selected lights on and resend their complete editor pattern, for example after an edit from another app or after reconnecting. Wait for **Command Sent.** before closing the app. That status means UDP packets were sent. Check the physical lights to confirm the result.
+
+Switching either way stops pending lighting commands from the old backend, resets the editor to warm gold (RGB 255, 200, 80), and turns on supported lights with that solid color at their current brightness. Switching keeps saved themes, timers, and backend preferences. Starting or quitting the app in native mode leaves the physical lights alone. Native control sends no keepalives or lighting stream. Discovery still runs on startup and when you explicitly scan or reconnect.
+
+Animated effects and themes, speed and amount, Govee scene playback, Flash, and Ask Claude stay visible with disabled controls where available. The native version of True white mixes white from RGB. Static schedules still need the computer running at their scheduled times. Timers with animated themes are kept and their lighting actions are skipped in native mode. For a mixed group, select a supported light if **All** includes a light with no enabled native profile.
+
+The `native_models` section of [models.json](models.json) records the hardware test status and packet settings for each native profile. Native control uses model-specific LAN `ptReal` packets. The H7038 groups bulbs by RGB color with 300 ms between datagrams, so a full 30-color pattern takes around nine seconds. The untested profiles use individual segment selectors from [govee-local-api’s model table](https://github.com/Galorhallen/govee-local-api/blob/develop/src/govee_local_api/light_capabilities.py) and [segment encoder](https://github.com/Galorhallen/govee-local-api/blob/develop/src/govee_local_api/message.py). H6609, H612D, and H70A2 are limited to the first 15 segments because upstream only supplies those selectors. Native segment counts are independent of Razer streaming slot counts. Test black on individual bulbs and the controller’s power and brightness behavior on your firmware. The app sends the usual LAN power and brightness commands and resends the pattern after power-on or a brightness change.
+
+### Hardware acceptance checklist
+
+- [ ] Apply an alternating pattern to the H7038 and check all 30 bulbs. After **Command Sent.** appears, close the app or disconnect the computer and verify the pattern holds.
+- [ ] Paint one bulb black and check that it goes dark while adjacent bulbs keep their colors.
+- [ ] Change global brightness, then turn the lights off and on. Verify that the requested brightness takes effect and the pattern returns on power-on.
+
 ## Uninstall
 
 Mac or Linux (keeps `~/govee-lights/state.json`; use `--purge` to delete it too):
@@ -112,7 +133,7 @@ Windows (keeps state; use `-Purge` to delete it too):
 
 `server.py` (Python standard library only) talks to the lights over the Govee LAN API and serves `index.html`, the whole page. It only answers devices on your home network. Everything is saved in `state.json` next to it. Protocol notes are in [docs/protocol.md](docs/protocol.md). The optional Govee account only reads light and scene names. Ask Claude uses the [Claude Code](https://docs.anthropic.com/en/docs/claude-code) `claude` command if you have it, and Claude can only return a checked list of app actions, never code.
 
-Try it without lights: `GOVEE_DRY=1 GOVEE_FAKE_LIGHTS=2 PORT=8768 python3 server.py`. Tests: `python3 -m unittest discover -s tests`, `node tests/test_ask.js`, `node tests/test_feedback.js`, `node tests/test_colors.js` and `node tests/test_themes.js`. CI also runs the real installers on macOS, Windows and Linux in dry mode (`tests/install_check.py`).
+Try it without lights: `GOVEE_DRY=1 GOVEE_FAKE_LIGHTS=2 PORT=8768 python3 server.py`. Tests: `python3 -m unittest discover -s tests`, `node tests/test_ask.js`, `node tests/test_feedback.js`, `node tests/test_colors.js`, `node tests/test_themes.js`, and `node tests/test_native_static.js`. CI also runs the real installers on macOS, Windows and Linux in dry mode (`tests/install_check.py`).
 
 After playing a saved theme, brightness, speed and amount auto-save when you release the slider; the popup names the theme that was saved. Other edits have a **Save changes** button. The next playback restores the saved settings. Presets stay unchanged; use **Save as theme** to keep a customized preset.
 

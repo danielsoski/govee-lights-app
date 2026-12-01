@@ -93,7 +93,7 @@ main() {
   mkdir "$tmp/app"
   tar -xzf "$tmp/app.tar.gz" -C "$tmp/app" --strip-components=1
   test -f "$tmp/app/server.py"
-  "$py" -m py_compile "$tmp/app/server.py" "$tmp/app/launcher/launch.py" "$tmp/app/launcher/update.py" "$tmp/app/launcher/build.py"
+  "$py" -m py_compile "$tmp/app/server.py" "$tmp/app/lighting_backends.py" "$tmp/app/launcher/launch.py" "$tmp/app/launcher/update.py" "$tmp/app/launcher/build.py"
   if [ "$update" = 0 ]; then
     stop_lights  # stop first: a running app can delete .check-update mid-copy and fail cp
     if [ -d "$dir" ]; then

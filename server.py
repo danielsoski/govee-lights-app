@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib import request, error
 from urllib.parse import parse_qs, urlparse, urlencode
 from launcher import update
+from lighting_backends import NATIVE_MODELS, STATIC_EFFECTS, UNSUPPORTED, NativeStaticBackend, RazerBackend, UnsupportedOperation
 
 APP_VERSION = update.settings()['version']
 
@@ -125,22 +126,53 @@ CLAUDE = shutil.which("claude") is not None
 ask_on = True  # the user's Ask Claude choice; saves from before the choice count as on
 fav_scenes = []  # Govee scene names the user starred on the Scenes page
 extra_dim = False  # Settings: brightness under 1% darkens the streamed colors (the light's own brightness stops at 1)
-try_untested = False  # Settings: also stream per-bulb to models whose count nobody has confirmed (UNTESTED)
+try_untested = False  # Settings: allow unverified per-bulb profiles for the active backend
 
 
 def short(dev):
     return dev.replace(":", "")[-4:].upper()  # the 4 characters the Govee app shows, e.g. H805D_1A2B
 
 
+def require(feature):
+    if not backend.capabilities[feature]:
+        raise UnsupportedOperation(UNSUPPORTED)
+
+
+def native_profile(dev):
+    return NATIVE_MODELS.get((lights.get(dev) or found.get(dev) or {}).get("sku"))
+
+
+def native_protocol(dev):
+    profile = native_profile(dev)
+    return profile if profile and (profile.verified or try_untested) else None
+
+
 def capability(dev):
+    if backend.capabilities["explicit_apply"]:
+        protocol = native_protocol(dev)
+        profile = native_profile(dev)
+        return {"bulbs": protocol.bulbs if protocol else 1, "razer": False, "per_bulb": bool(protocol),
+                "lighting": bool(protocol), "effects": STATIC_EFFECTS if protocol else (),
+                "native_support": "verified" if profile and profile.verified else "unverified" if profile else "unknown"}
     sku = (lights.get(dev) or found.get(dev) or {}).get("sku")
     cap = MODELS.get(sku) or ({"bulbs": UNTESTED[sku], "razer": True} if try_untested and sku in UNTESTED else BASIC)
     n = (lights.get(dev) or {}).get("bulbs")  # the user's own count: strings can be unplugged or added
     return dict(cap, bulbs=n) if n and cap["razer"] else cap
 
 
+def device_capabilities(dev):
+    cap = capability(dev)
+    if backend.capabilities["streaming"]:
+        return dict(cap, per_bulb=cap["razer"], lighting=True,
+                    effects=(*EFFECTS, "scene", "white") if cap["razer"] else ("solid", "scene", "white"))
+    return cap
+
+
 def light_settings(key, p):
     cap = capability(key)
+    if backend.capabilities["explicit_apply"]:
+        profile = native_profile(key)
+        return clean(p, profile.bulbs if profile else cap["bulbs"])
     if st.get(key, {}).get("effect") == "scene" and set(p) <= {"on", "brightness"}:
         return clean(p, cap["bulbs"])
     if not cap["razer"] and p.get("effect") not in ("scene", "white"):
@@ -152,7 +184,12 @@ def light_settings(key, p):
 
 def add_light(dev, name, sku="", addr="", bulbs=None):
     lights[dev] = {"name": name, "sku": sku, "ip": addr} | ({"bulbs": bulbs} if bulbs else {})
-    st.setdefault(dev, dict(DEFAULT, **light_settings(dev, {}), frame=[[0, 0, 0]] * capability(dev)["bulbs"], error=None, said=None, history=[]))
+    native = backend.capabilities["explicit_apply"]
+    initial = {"effect": "solid", "colors": [GOLD]} if native else {}
+    settings = dict(DEFAULT, **light_settings(dev, initial))
+    bulbs = capability(dev)["bulbs"]
+    frame = render(settings, 0, bulbs) if native else [[0, 0, 0]] * bulbs
+    st.setdefault(dev, dict(settings, frame=frame, error=None, said=None, history=[]))
     schedule.setdefault(dev, {"use": True, "timers": []})
 
 
@@ -174,6 +211,8 @@ def lan_allowed():
         return "unknown"
     if DRY:
         return {"allowed": True, "denied": False}.get(FAKE_NET, "unknown")
+    if backend.capabilities["explicit_apply"] and lan_seen[1] is True:
+        return True  # native sends report network failures without a periodic probe
     if time.monotonic() - lan_seen[0] >= 2:
         # The scan group's discard port: a denied send fails with No route to host, and no light listens there.
         # Unicast is worse (a missing ARP reply gives the same error) and sends to the router are never blocked.
@@ -199,32 +238,74 @@ def fallback_app():  # the no-swiftc build is a script, which macOS can't list u
 
 def wake():
     """Startup scan, then each saved look again."""
+    with lock:
+        revision = backend_revision
     try:
         print("found:", {short(k): d["ip"] for k, d in discover().items()} or "no lights yet (turn on LAN Control in the Govee Home app)")
     except OSError as e:
         print("scan failed:", e)
-    for k, s in list(st.items()):
-        if s["on"] and k not in paused:
-            try:
-                reconnect(k)
-            except OSError as e:
-                s["error"] = f"reconnect: {e}"
+    with lock:
+        if revision != backend_revision or not backend.capabilities["streaming"]:
+            return
+        keys = list(st)
+    for key in keys:
+        with lock:
+            if revision != backend_revision or resting:
+                return
+            state = st.get(key)
+            if not state or not state["on"] or key in paused:
+                continue
+            settings = look(state)
+            per_bulb = capability(key)["razer"]
+            commands = list(razer_controls(settings, settings, per_bulb))
+            if per_bulb and settings["effect"] != "white":
+                commands.append(("razer", {"pt": ARM_PT}))
+
+        def current():
+            # Called under lock, after pacing. Ignore a wake superseded by an edit or switch.
+            return (revision == backend_revision and not resting and st.get(key) is state
+                    and key not in paused and look(state) == settings and capability(key)["razer"] == per_bulb)
+
+        try:
+            for cmd, data in commands:
+                if not send(key, cmd, data, current=current):
+                    break
+            else:
+                with lock:
+                    if current():
+                        if not per_bulb:
+                            state["frame"] = render(settings, 0, capability(key)["bulbs"])
+                        state["error"] = None
+        except OSError as e:
+            with lock:
+                if current():
+                    state["error"] = f"reconnect: {e}"
 
 
-def send(key, cmd, data):
+def send(key, cmd, data, *, current=None):
+    global lan_seen
     if not DRY and (cmd != "razer" or data["pt"] == ARM_PT):  # stream frames are never held back
         with pace_lock:  # book this light's next slot, then wait outside `lock` so other lights keep streaming
             at = max(time.monotonic(), sent_at.get(key, 0) + GAP)
             sent_at[key] = at
         time.sleep(max(0, at - time.monotonic()))
     with lock:
+        if current is not None and not current():
+            return False
         if cmd == "razer" and (not capability(key)["razer"] or key in paused or resting):
             return
         if cmd == "turn":
             command_at[key] = time.monotonic()
         if not DRY:
-            lan_gate()
-            sock.sendto(json.dumps({"msg": {"cmd": cmd, "data": data}}).encode(), ((lights.get(key) or found[key])["ip"], 4003))
+            try:
+                lan_gate()
+                sock.sendto(json.dumps({"msg": {"cmd": cmd, "data": data}}).encode(), ((lights.get(key) or found[key])["ip"], 4003))
+            except OSError as e:
+                if sys.platform == "darwin" and e.errno in (errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EACCES, errno.EPERM):
+                    lan_seen = (-9.0, "unknown")
+                raise
+        return True
+
 
 
 def checksum(data):
@@ -272,7 +353,7 @@ def filter_scene_catalog(catalog):
     return categories
 
 
-def scene_catalog(sku):
+def scene_catalog(sku, *, cached_only=False):
     with scene_lock:
         if sku in scene_cache:
             return scene_cache[sku]
@@ -283,6 +364,8 @@ def scene_catalog(sku):
                 cached = {}
         except (OSError, ValueError):
             cached = {}
+        if cached_only:
+            return {"categories": cached.get(sku, []), "offline": True}
         try:
             req = request.Request("https://app2.govee.com/appsku/v1/light-effect-libraries?" + urlencode({"sku": sku}), headers={
                 "AppVersion": "6.5.02", "User-Agent": "GoveeHome/6.5.02 (com.ihoment.GoVeeSensor; build:2; iOS 16.5.0) Alamofire/5.6.4"})
@@ -312,7 +395,9 @@ def scenes_for_light(dev):
     keys = list(lights) if dev == "all" else [dev]
     if not keys or any(k not in lights for k in keys):
         raise ValueError("Pick a light first")
-    catalogs = [scene_catalog(lights[k]["sku"]) for k in keys]
+    skus = [lights[k]["sku"] for k in keys]
+    catalogs = ([scene_catalog(sku) for sku in skus] if backend.capabilities["scenes"]
+                else [scene_catalog(sku, cached_only=True) for sku in skus])
     # All offers only names every selected SKU can play, with each SKU's own bytes.
     common = set.intersection(*[{s["name"] for c in cat["categories"] for s in c["scenes"]} for cat in catalogs])
     shown = [s for c in catalogs[0]["categories"] for s in c["scenes"] if s["name"] in common]
@@ -321,17 +406,24 @@ def scenes_for_light(dev):
             "offline": any(cat["offline"] for cat in catalogs)}
 
 
-def play_scene(keys, name, *, remember=True, persist=True):
+def scene_packets(device, name):
+    catalog = scene_catalog(device["sku"])
+    scene = next((s for c in catalog["categories"] for s in c["scenes"] if s["name"] == name), None)
+    if scene is None:
+        raise ValueError("Scene unavailable for " + device["name"])
+    return encode_scene(scene["param"], scene["code"])
+
+
+def play_scene(keys, name, *, remember=True, persist=True, revision=None):
+    with lock:
+        check_revision(revision)
+        require("scenes")
+        revision = backend_revision
     if not isinstance(name, str):
         raise ValueError("Pick a scene")
-    commands = {}
-    for key in keys:
-        catalog = scene_catalog(lights[key]["sku"])
-        scene = next((s for c in catalog["categories"] for s in c["scenes"] if s["name"] == name), None)
-        if scene is None:
-            raise ValueError("Scene unavailable for " + lights[key]["name"])
-        commands[key] = encode_scene(scene["param"], scene["code"])
+    commands = {key: scene_packets(lights[key], name) for key in keys}
     with lock:
+        check_revision(revision)
         for key, packets in commands.items():
             was_paused = key in paused
             paused.add(key)
@@ -363,9 +455,10 @@ def scene_palette(param):
         return []
 
 
-def scene_frame(key):
-    """Preview bulbs for a playing scene: its colors in bands of 6. The motion runs on the light and can't be shown."""
-    catalog = scene_catalog(lights[key]["sku"])
+def scene_frame(key, catalog=None):
+    """Preview bulbs for a playing scene: its colors in bands of 6. The motion runs on the light."""
+    if catalog is None:
+        catalog = scene_catalog(lights[key]["sku"])
     scene = next((s for c in catalog["categories"] for s in c["scenes"] if s["name"] == st[key]["scene"]), None)
     colors = scene_palette(scene["param"]) if scene else []
     return [colors[i // 6 % len(colors)] for i in range(capability(key)["bulbs"])] if colors else None
@@ -601,6 +694,7 @@ def save():
     data["_ask"] = ask_on
     data["_try_untested"] = try_untested
     data["_extra_dim"] = extra_dim
+    data["_native_static"] = backend is native_backend
     data["_fav_scenes"] = fav_scenes
     data["_lan_asked"] = lan_asked
     tmp = SAVE.with_suffix(".tmp")
@@ -641,13 +735,18 @@ def load():
             bad = True
             return {}
         return value
-    global location, govee_key, ask_on, lan_asked, try_untested, fav_scenes, extra_dim
+    global location, govee_key, ask_on, lan_asked, try_untested, fav_scenes, extra_dim, backend
     govee_key = data.get("_govee_key", "")
     if not isinstance(govee_key, str):
         bad, govee_key = True, ""
-    for name in ("_ask", "_lan_asked", "_try_untested", "_extra_dim"):
+    for name in ("_ask", "_lan_asked", "_try_untested", "_extra_dim", "_native_static"):
         if name in data and type(data[name]) is not bool:
             bad = True
+    backend = native_backend if data.get("_native_static") is True else razer_backend
+    if backend.capabilities["streaming"]:
+        stream_enabled.set()
+    else:
+        stream_enabled.clear()
     ask_on = data.get("_ask") is not False
     try_untested = data.get("_try_untested") is True  # before the lights load: it decides how many bulbs each has
     lan_asked = data.get("_lan_asked") is True
@@ -714,6 +813,8 @@ def load():
                 current = light_settings(k, dict(previous, effect="solid", animation=None))
                 valid.append(previous)
             st[k].update(current)
+            if backend.capabilities["explicit_apply"] and current["effect"] in STATIC_EFFECTS:
+                st[k]["frame"] = render(st[k], 0, capability(k)["bulbs"])
         except (ValueError, TypeError, OverflowError):
             bad = True
             st[k]["on"] = False  # a corrupt look must not turn a light on at startup
@@ -778,9 +879,40 @@ def clean(p, n=N):
     return p
 
 
-def push(key, p, remember=True, *, persist=True):
+def validate_settings(key, settings):
+    if backend.capabilities["explicit_apply"]:
+        cap = capability(key)
+        if not cap["lighting"]:
+            raise UnsupportedOperation("Native static LAN control is unavailable for " + lights[key]["name"] + ".")
+        effect = settings.get("effect")
+        if effect in STATIC_EFFECTS:
+            settings = dict(settings, animation=None, scene=None)
+        if (effect is not None and effect not in cap["effects"] or settings.get("animation") is not None
+                or settings.get("scene") is not None or effect is None and {"speed", "amount"} & settings.keys()):
+            raise UnsupportedOperation(UNSUPPORTED)
+    return light_settings(key, settings)
+
+
+def push(key, p, remember=True, *, persist=True, force=False, sync=False):
+    with lock:
+        return backend.apply(key, validate_settings(key, p), remember, persist=persist, force=force, sync=sync)
+
+
+def razer_controls(p, state, per_bulb):
+    white = p.get("effect", state["effect"]) == "white"
+    if (white or not per_bulb) and p.get("on", state["on"]):  # a color command can wake a light that is off; it also ends per-bulb mode
+        k = p.get("kelvin", state["kelvin"]) if white else 0
+        c = kelvin_rgb(k) if white else dim([(p.get("colors") or state["colors"])[0]], p.get("brightness", state["brightness"]))[0]
+        yield ("colorwc", {"color": dict(zip(("r", "g", "b"), c)), "colorTemInKelvin": k})
+    if "on" in p:
+        yield ("turn", {"value": 1 if p["on"] else 0})
+    if "brightness" in p:
+        yield ("brightness", {"value": max(1, int(p["brightness"]))})  # the light's lowest step; extra dim goes on in the colors
+
+
+def push_razer(key, p, remember=True, *, persist=True, force=False, sync=False):
     """Send settings to the light. Hardware first, so the saved look only changes if the send works."""
-    p = light_settings(key, p)
+    require("streaming")
     if p.get("effect") == "scene":
         return play_scene([key], p["scene"], remember=remember, persist=persist)
     if st[key]["effect"] == "scene" and not any(k in p for k in ("effect", "colors", "bulbs", "animation")):
@@ -799,14 +931,8 @@ def push(key, p, remember=True, *, persist=True):
         paused.add(key)
     else:
         paused.discard(key)
-    if (white or not capability(key)["razer"]) and p.get("on", st[key]["on"]):  # a color command can wake a light that is off; it also ends per-bulb mode
-        k = p.get("kelvin", st[key]["kelvin"]) if white else 0
-        c = kelvin_rgb(k) if white else dim([(p.get("colors") or st[key]["colors"])[0]], p.get("brightness", st[key]["brightness"]))[0]
-        send(key, "colorwc", {"color": dict(zip(("r", "g", "b"), c)), "colorTemInKelvin": k})
-    if "on" in p:
-        send(key, "turn", {"value": 1 if p["on"] else 0})
-    if "brightness" in p:
-        send(key, "brightness", {"value": max(1, int(p["brightness"]))})  # the light's lowest step; extra dim goes on in the colors
+    for cmd, data in razer_controls(p, st[key], capability(key)["razer"]):
+        send(key, cmd, data)
     with lock:
         s = st[key]
         before = look(s)
@@ -823,30 +949,134 @@ def push(key, p, remember=True, *, persist=True):
     return added
 
 
+def native_report(key, status, error):
+    st[key].update(transmission=status, error=f"Native static LAN: {error}" if error else None)
+    if status == "off_error":
+        st[key]["on"] = True
+        save()
+
+
+def push_native(key, p, remember=True, *, persist=True, force=False, sync=False):
+    require("explicit_apply")
+    if resting:
+        raise ValueError("Wait for the app to wake, then try again.")
+    s = st[key]
+    before = look(s)
+    s.update(p)
+    if s["effect"] not in STATIC_EFFECTS or s["effect"] == "white" and "colors" in p and "effect" not in p:
+        s["effect"] = "solid"
+    s["scene"] = s["animation"] = None
+    protocol = native_protocol(key)
+    s["frame"] = render(s, 0, protocol.bulbs)
+    added = remember and any(s[k] != before[k] for k in KEYS if k not in ("on", "brightness"))
+    if added:
+        s["history"] = (s["history"] + [before])[-HISTORY:]
+    paused.discard(key)
+    controls = native_backend.unsent_controls.get(key, {}).copy()
+    if "on" in p and (p["on"] != before["on"] or sync):
+        controls["turn"] = int(p["on"])
+    if "brightness" in p and (p["brightness"] != before["brightness"] or sync):
+        controls["brightness"] = max(1, int(p["brightness"]))
+    if not s["on"] and not controls and added:
+        s["transmission"] = None
+    if s["on"] or controls:
+        colors = dim(s["frame"], s["brightness"]) if s["on"] else None
+        native_backend.queue(key, protocol, colors, controls, force=force or bool(controls.get("turn")) or "brightness" in controls)
+    if persist:
+        save()
+    return added
+
+
+razer_backend = RazerBackend(push_razer)
+native_backend = NativeStaticBackend(lock, lambda *args: send(*args), push_native, native_report)
+backend = razer_backend
+backend_revision = time.time_ns() // 1_000_000
+stream_enabled = threading.Event()
+stream_enabled.set()
+
+
+def check_revision(revision):
+    if revision is not None and revision != backend_revision:
+        raise ValueError("The lighting backend changed. Try again.")
+
+
+def set_backend(enabled):
+    global backend, backend_revision
+    if type(enabled) is not bool:
+        raise ValueError("Native static LAN control must be on or off.")
+    with lock:
+        selected = native_backend if enabled else razer_backend
+        if backend is selected:
+            return
+        previous, was_paused = {key: dict(s) for key, s in st.items()}, paused.copy()
+        original = backend
+        backend = selected
+        reset = dict(effect="solid", colors=[GOLD], bulbs=None, animation=None, scene=None, on=True)
+        for key, s in st.items():
+            s.update(reset, error=None, transmission=None)
+            paused.discard(key)
+            s["frame"] = render(s, 0, capability(key)["bulbs"])
+        if not save():
+            backend = original
+            for key, fields in previous.items():
+                st[key].clear()
+                st[key].update(fields)
+            paused.update(was_paused)
+            raise ValueError("Could not save the backend selection. Check the saved-state file is writable.")
+        native_backend.cancel()
+        backend_revision += 1
+        if backend.capabilities["streaming"]:
+            stream_enabled.set()
+        else:
+            stream_enabled.clear()
+        observed.clear()
+        for key, s in st.items():
+            if device_capabilities(key)["lighting"]:
+                try:
+                    push(key, dict(reset, brightness=s["brightness"]), remember=False, persist=False, force=True, sync=True)
+                except (OSError, ValueError) as e:
+                    s["error"] = f"Backend switch: {e}"
+
+
+def undo_index(key):
+    return next((i for i in range(len(st[key]["history"]) - 1, -1, -1)
+                 if not backend.capabilities["explicit_apply"] or
+                 st[key]["history"][i]["effect"] in capability(key)["effects"]), None)
+
+
 def undo(key, *, persist=True):
     with lock:
-        if not st[key]["history"]:
+        index = undo_index(key)
+        if index is None:
             raise ValueError("Nothing to undo.")
-        prev = {k: v for k, v in st[key]["history"][-1].items() if k not in ("on", "brightness")}
-        push(key, prev, remember=False, persist=persist)
-        st[key]["history"].pop()
+        prev = {k: v for k, v in st[key]["history"][index].items() if k not in ("on", "brightness")}
+        push(key, prev, remember=False, persist=False)
+        st[key]["history"].pop(index)
         if persist:
             save()
+
+
+def stream_frame(key, t):
+    with lock:
+        s = st.get(key)
+        if not s or not capability(key)["razer"] or not s["on"] or key in paused or resting:
+            return
+        try:
+            sku = (lights.get(key) or found.get(key) or {}).get("sku")
+            s["frame"] = [[int(v) for v in c] for c in render(s, t, capability(key)["bulbs"])]
+            razer(key, razer_frame(dim(chroma_gamma(s["frame"], GAMMA.get(sku)), s["brightness"])))
+        except Exception as e:  # one bad frame or network blip must not kill the stream
+            s["error"] = f"stream: {e}"
 
 
 def streamer():
     t = time.time()
     while True:
+        stream_enabled.wait()
         t = max(t + 1 / FPS, time.time() - 1)  # fixed 1/12 s ticks, so frames do not drift late; resync after a stall
-        for key, s in list(st.items()):  # setup can add or forget a light mid-loop
-            if not capability(key)["razer"] or not s["on"] or key in paused:
-                continue
-            try:
-                sku = (lights.get(key) or found.get(key) or {}).get("sku")
-                s["frame"] = [[int(v) for v in c] for c in render(s, t, capability(key)["bulbs"])]
-                razer(key, razer_frame(dim(chroma_gamma(s["frame"], GAMMA.get(sku)), s["brightness"])))  # the page shows the uncorrected frame
-            except Exception as e:  # one bad frame or network blip must not kill the stream
-                s["error"] = f"stream: {e}"
+        if backend.capabilities["streaming"]:
+            for key in list(st):
+                stream_frame(key, t)
         time.sleep(max(0, t + 1 / FPS - time.time()))
 
 
@@ -928,6 +1158,13 @@ def change_timers(scheds, keys, add=(), edit=(), delete=(), saved=None, location
     """Add timers, patch them by id and delete them by id on these lights, in scheds only. Raises before a bad change."""
     if not all(isinstance(x, (list, tuple)) for x in (add, edit, delete)):
         raise ValueError("add, edit and delete must be lists.")
+    def check_theme(key, timer, old=None):
+        theme = timer.get("theme")
+        if theme and theme != (old or {}).get("theme") and backend.capabilities["explicit_apply"]:
+            presets = themes if saved is None else saved
+            validate_settings(key, presets.get(theme, BUILTIN.get(theme)))
+        return timer
+
     hit = set()
     for k in keys:
         before = scheds[k]["timers"]
@@ -936,9 +1173,9 @@ def change_timers(scheds, keys, add=(), edit=(), delete=(), saved=None, location
         for patch in edit:
             for j, t in enumerate(ts):
                 if isinstance(patch, dict) and t["id"] == patch.get("id"):
-                    ts[j] = clean_timer(patch, t, saved=saved, location_set=location_set)
+                    ts[j] = check_theme(k, clean_timer(patch, t, saved=saved, location_set=location_set), t)
                     hit.add(t["id"])
-        ts += [clean_timer(t, saved=saved, location_set=location_set) for t in add]
+        ts += [check_theme(k, clean_timer(t, saved=saved, location_set=location_set)) for t in add]
         if len(ts) > MAX_TIMERS:
             raise ValueError(f"{lights[k]['name']} can have up to {MAX_TIMERS} timers. Delete one first.")
     if ({p.get("id") if isinstance(p, dict) else p for p in edit} | set(delete)) - hit:
@@ -1014,7 +1251,12 @@ def schedule_tick(last, now):
             if t.get("theme"):
                 p = dict(themes.get(t["theme"]) or BUILTIN.get(t["theme"]) or {}, **p)
             try:
-                push(k, p)
+                if backend.capabilities["explicit_apply"]:
+                    push(k, p, force=bool(t.get("theme")), sync=True)
+                else:
+                    push(k, p)
+            except UnsupportedOperation:
+                pass  # leave disabled timers intact so they can resume on a compatible backend
             except (OSError, ValueError) as e:
                 st[k]["error"] = f"schedule: {e}"
 
@@ -1032,7 +1274,8 @@ def rediscover_loop():
     while True:
         time.sleep(120)
         try:
-            discover()
+            if backend.capabilities["streaming"]:
+                discover()
         except OSError:
             pass
 
@@ -1057,9 +1300,55 @@ def update_loop():
         time.sleep(60)
 
 
-def reconnect(key):
+def reconnect(key, *, revision=None):
     """Re-send power, brightness and per-bulb mode (after a power cut or a router change). Run discover() first."""
-    push(key, look(st[key]), remember=False)
+    with lock:
+        check_revision(revision)
+        revision = backend_revision
+        state = st[key]
+        before = look(state)
+        if backend.capabilities["explicit_apply"]:
+            if device_capabilities(key)["lighting"]:
+                push(key, before, remember=False, force=True, sync=True)
+            return
+        settings = light_settings(key, before)
+        if settings["effect"] != "scene":
+            settings["scene"] = None
+        cap = capability(key)
+        device = lights[key]
+        was_paused = key in paused
+
+    def current():
+        return (revision == backend_revision and not resting and st.get(key) is state
+                and look(state) == before and capability(key) == cap and (key in paused) == was_paused)
+
+    effect = settings["effect"]
+    commands = ([("ptReal", {"command": scene_packets(device, settings["scene"])})] if effect == "scene"
+                else razer_controls(settings, before, cap["razer"]))
+    for cmd, data in commands:
+        if not send(key, cmd, data, current=current):
+            with lock:
+                check_revision(revision)
+            return
+    with lock:
+        check_revision(revision)
+        if not current():
+            return
+        if effect in ("scene", "white"):
+            paused.add(key)
+        else:
+            paused.discard(key)
+        if effect != "scene":
+            state.update(settings)
+            state["frame"] = [[int(v) for v in c] for c in render(state, time.time(), cap["bulbs"])]
+        state["error"] = None
+        save()
+        before = look(state)
+        was_paused = key in paused
+    if settings["on"] and cap["razer"] and not was_paused:
+        if not send(key, "razer", {"pt": ARM_PT}, current=current):
+            with lock:
+                check_revision(revision)
 
 
 resting = False  # the Mac is going to sleep or the app is quitting: no stream until resume()
@@ -1069,17 +1358,23 @@ def rest():
     """Before sleep or quit. A light that loses the stream falls back to whatever Govee Home last set, so streaming
     lights end per-bulb mode on their main color, and off lights are told off again."""
     global resting
-    resting = True
-    for k, s in list(st.items()):
-        if k in paused or s["effect"] == "scene" or s["on"] and not capability(k)["razer"]:
-            continue  # white, outside changes, Govee scenes and one-color lights already hold their own look
-        try:
-            if s["on"]:
-                send(k, "colorwc", {"color": dict(zip("rgb", dim([s["colors"][0]], s["brightness"])[0])), "colorTemInKelvin": 0})
-            else:
-                send(k, "turn", {"value": 0})
-        except (OSError, KeyError):
-            pass
+    with lock:
+        resting = True
+        if backend.capabilities["explicit_apply"]:
+            for key in native_backend.pending:
+                st[key]["transmission"] = None
+            native_backend.cancel()
+            return
+        for k, s in list(st.items()):
+            if k in paused or s["effect"] == "scene" or s["on"] and not capability(k)["razer"]:
+                continue  # white, outside changes, Govee scenes and one-color lights already hold their own look
+            try:
+                if s["on"]:
+                    send(k, "colorwc", {"color": dict(zip("rgb", dim([s["colors"][0]], s["brightness"])[0])), "colorTemInKelvin": 0})
+                else:
+                    send(k, "turn", {"value": 0})
+            except (OSError, KeyError):
+                pass
 
 
 def resume():
@@ -1181,6 +1476,7 @@ def discover():
     with lock:
         moved = [k for k in lights if k in seen and lights[k]["ip"] != seen[k]["ip"]]
         for k in moved:
+            native_backend.sent.pop(k, None)
             lights[k]["ip"] = seen[k]["ip"]
         if moved:
             save()
@@ -1223,8 +1519,9 @@ def save_lights(items):
                 add_light(dev, name, found[dev]["sku"], found[dev]["ip"], bulbs)
                 new.append(dev)
         save()
-    for dev in new:  # turn it on in per-bulb mode, so the strip shows the stream right away
-        push(dev, {"on": True, "brightness": st[dev]["brightness"]})
+        if backend.capabilities["streaming"]:
+            for dev in new:  # show the stream right away
+                push(dev, {"on": True, "brightness": st[dev]["brightness"]})
 
 
 def set_fav_scene(scene, on):
@@ -1247,14 +1544,15 @@ def set_extra_dim(enabled):
         raise ValueError("Extra dim must be on or off.")
     with lock:
         extra_dim = enabled
-        low = [k for k, s in st.items() if s["brightness"] < 1]
         save()
-    for k in [] if enabled else low:
-        push(k, {"brightness": 1}, remember=False)
+        if not enabled:
+            for k, s in st.items():
+                if s["brightness"] < 1 and device_capabilities(k)["lighting"]:
+                    push(k, {"brightness": 1}, remember=False)
 
 
 def set_try_untested(enabled):
-    """Settings switch: per-bulb streaming for saved lights whose model is only in the untested list."""
+    """Enable unverified profiles for the active backend using the shared preference."""
     global try_untested
     if type(enabled) is not bool:
         raise ValueError("Try untested models must be on or off.")
@@ -1262,6 +1560,16 @@ def set_try_untested(enabled):
         if enabled == try_untested:
             return
         try_untested = enabled
+        if backend.capabilities["explicit_apply"]:
+            if not save():
+                try_untested = not enabled
+                raise ValueError("Could not save Try untested models.")
+            for key, s in st.items():
+                profile = native_profile(key)
+                if profile and not profile.verified:
+                    native_backend.cancel(key)
+                    s.update(transmission=None, error=None, frame=render(s, 0, capability(key)["bulbs"]))
+            return
         changed = [k for k, d in lights.items() if d.get("sku") in UNTESTED]
         for k in changed:  # the light gains or loses its bulbs, like a new bulb count in setup
             try:
@@ -1270,18 +1578,24 @@ def set_try_untested(enabled):
                 st[k].update(light_settings(k, dict(look(st[k]), effect="solid", animation=None)))
             st[k]["frame"] = [[0, 0, 0]] * capability(k)["bulbs"]
         save()
-    for k in changed:  # per-bulb mode on, or back to one solid color (a color command takes a light out of per-bulb mode)
-        if st[k]["on"] and k not in paused:
-            try:
-                reconnect(k)
-            except OSError as e:
-                st[k]["error"] = f"reconnect: {e}"
+        revision = backend_revision
+        active = [k for k in changed if st[k]["on"] and k not in paused]
+    for k in active:
+        try:
+            reconnect(k, revision=revision)
+        except (KeyError, ValueError):
+            continue  # removed or superseded
+        except OSError as e:
+            with lock:
+                if revision == backend_revision and k in st:
+                    st[k]["error"] = f"reconnect: {e}"
 
 
 def forget_light(dev):
     with lock:
         if dev not in lights:
             raise ValueError("That light was removed. Reload the page.")
+        native_backend.cancel(dev)
         for d in (lights, st, schedule, outside, observed, command_at, sent_at):
             d.pop(dev, None)
         paused.discard(dev)
@@ -1433,7 +1747,7 @@ def repeated_changes(events):
 
 def observe_power(dev, power, now, stamp):
     with lock:
-        if dev not in st:
+        if not backend.capabilities["streaming"] or dev not in st:
             return
         previous = observed.get(dev)
         observed[dev] = (power, stamp)
@@ -1487,7 +1801,7 @@ def statuses(addrs):
 
 def status_loop():
     while True:
-        if not DRY:
+        if not DRY and backend.capabilities["streaming"]:
             try:
                 targets = {d["ip"]: dev for dev, d in list(lights.items())}
                 for addr, power in statuses(targets):
@@ -1497,11 +1811,14 @@ def status_loop():
         time.sleep(5)
 
 
-def flash(dev, step=0.35):
+def flash(dev, step=0.35, *, revision=None):
     """Blink a found or saved light 3 times (about 2 s) so the user can see which one it is, then put it back."""
     if dev not in lights and dev not in found:
         raise ValueError("That light is no longer on the network. Tap Scan again.")
     with lock:
+        check_revision(revision)
+        require("identify")
+        revision = backend_revision
         if dev in flashing:
             return False  # already blinking: a second tap does nothing
         flashing.add(dev)
@@ -1514,13 +1831,18 @@ def flash(dev, step=0.35):
             if was_on is None:
                 raise ValueError("That light didn't answer. Check it has power, then try again.")
         for i in range(6):  # off, on, off, on, off, on (or the reverse), ending as it started
-            send(dev, "turn", {"value": int(was_on == (i % 2 == 1))})
+            with lock:
+                check_revision(revision)
+                send(dev, "turn", {"value": int(was_on == (i % 2 == 1))})
             time.sleep(step)
-        if was_on and dev in lights and dev not in paused:
-            razer(dev, ARM)  # back into per-bulb mode after power on, so the stream shows again
+        with lock:
+            check_revision(revision)
+            if was_on and dev in lights and dev not in paused:
+                razer(dev, ARM)  # back into per-bulb mode after power on, so the stream shows again
         return True
     finally:
-        flashing.discard(dev)
+        with lock:
+            flashing.discard(dev)
 
 
 def clip(p):
@@ -1715,17 +2037,19 @@ def ask_claude(keys, text, aid=None):
         ask_lock.release()
 
 
-def apply_answer(answer, keys):
+def apply_answer(answer, keys, revision=None):
     actions = answer.get("actions") if isinstance(answer, dict) else None
     # Network actions take govee_lock before lock; keep them outside the batch lock.
     if (isinstance(actions, list) and len(actions) == 1 and isinstance(actions[0], dict) and
         actions[0].get("type") in ("flash", "reconnect", "forget_light", "scan", "save_lights", "govee_refresh", "govee_disconnect", "govee_scenes", "ask_use", "extra_dim", "clear_chat")):
-        return _apply_answer(answer, keys)
+        check_revision(revision)
+        return _apply_answer(answer, keys, revision)
     with lock:
-        return _apply_answer(answer, keys)
+        check_revision(revision)
+        return _apply_answer(answer, keys, revision)
 
 
-def _apply_answer(answer, keys):
+def _apply_answer(answer, keys, revision=None):
     global location, ask_on
     # Validate the whole batch against copies before any device or saved-state change.
     if not isinstance(answer, dict) or set(answer) - {"say", "actions"} or not isinstance(answer.get("say"), str):
@@ -1769,13 +2093,13 @@ def _apply_answer(answer, keys):
                 if not targets or any(k not in st and k not in found for k in targets):
                     raise ValueError("Pick a saved or discovered light to flash. Scan if needed.")
                 for k in targets:
-                    flash(k)
+                    flash(k, revision=revision)
             elif kind == "reconnect":
                 seen = discover()
                 if any(k not in seen for k in targets):
                     raise ValueError("Could not find the light. Check power and LAN Control, then scan again.")
                 for k in targets:
-                    reconnect(k)
+                    reconnect(k, revision=revision)
             elif kind == "forget_light":
                 for k in targets:
                     forget_light(k)
@@ -1831,7 +2155,7 @@ def _apply_answer(answer, keys):
             for k in targets if kind != "save_theme" else []:
                 if set(value) - {"on", "brightness"} and dict(looks[k], **value) != looks[k]:
                     histories[k] = (histories[k] + [looks[k]])[-HISTORY:]
-                looks[k] = dict(looks[k], **light_settings(k, value))
+                looks[k] = dict(looks[k], **validate_settings(k, value))
                 if looks[k]["effect"] == "custom" and looks[k].get("animation") is None:
                     raise ValueError("Custom effect needs an animation.")
         elif kind == "paint":
@@ -1841,7 +2165,7 @@ def _apply_answer(answer, keys):
                 raise ValueError("Invalid bulb indices.")
             value = {}
             for k in targets:
-                if not capability(k)["razer"] or any(i >= capability(k)["bulbs"] for i in indices):
+                if not device_capabilities(k)["per_bulb"] or any(i >= capability(k)["bulbs"] for i in indices):
                     raise ValueError("Per-bulb paint needs a supported light and valid bulb indices.")
                 b = [[int(v) for v in c] for c in render(looks[k], time.time(), capability(k)["bulbs"])]
                 for i in indices:
@@ -1864,7 +2188,7 @@ def _apply_answer(answer, keys):
                 raise ValueError("Nothing to undo.")
             for k in targets:
                 previous = histories[k].pop()
-                light_settings(k, previous)
+                validate_settings(k, previous)
                 looks[k] = dict(looks[k], **{field: v for field, v in previous.items() if field not in ("on", "brightness")})
         if kind in ("save_theme", "rename_theme", "delete_theme", "rename_light"):
             name = a.get("name")
@@ -1946,6 +2270,23 @@ class Server(ThreadingHTTPServer):
     server_bind = TCPServer.server_bind  # skips HTTPServer's reverse-DNS lookup, which can stall startup ~30 s
 
 
+def light_view(key, device, show, catalogs):
+    s = st[key]
+    data = {k: v for k, v in s.items() if k != "history" and (k != "frame" or show)}
+    cap = device_capabilities(key)
+    untested = cap.get("native_support") == "unverified" if backend.capabilities["explicit_apply"] else device.get("sku") in UNTESTED
+    data.update(device, capabilities=cap, untested=untested, known=device.get("sku") in MODELS,
+                short=short(key), paused=key in paused,
+                undo=int(undo_index(key) is not None) if backend.capabilities["explicit_apply"] else len(s["history"]))
+    if show and s["effect"] == "scene":
+        data["frame"] = scene_frame(key, catalogs.get(device.get("sku"), {"categories": []}))
+    if show and s["effect"] == "white":
+        data["frame"] = render(s, 0, cap["bulbs"])
+        data["before_white"] = next((h["effect"] for h in reversed(s["history"])
+                                     if h["effect"] in cap["effects"] and h["effect"] not in ("white", "scene")), "solid")
+    return data
+
+
 class H(BaseHTTPRequestHandler):
     timeout = 30  # a client that never sends its body must not hold a thread forever
     def reply(self, code, body, ctype="application/json"):
@@ -1994,13 +2335,21 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, theme_list())
         if self.path.split("?")[0] == "/api/state":
             show = parse_qs(urlparse(self.path).query).get("light", ["all"])[0]  # the page polls 25x/s: send only the shown light's bulbs
-            saved = list(lights.items())
             allowed = lan_allowed()
-            return self.reply(200, {"lights": {k: {x: v for x, v in st[k].items() if x != "history" and (x != "frame" or show in ("all", k))} | {"undo": len(st[k]["history"]), "short": short(k), "paused": k in paused} | ({"frame": scene_frame(k)} if st[k]["effect"] == "scene" and show in ("all", k) else {}) | ({"frame": render(st[k], 0, capability(k)["bulbs"]), "before_white": next((h["effect"] for h in reversed(st[k]["history"]) if h.get("effect") not in ("white", "scene")), "solid")} if st[k]["effect"] == "white" and show in ("all", k) else {}) | d | {"capabilities": capability(k), "untested": d.get("sku") in UNTESTED, "known": d.get("sku") in MODELS}
-                                               for k, d in saved if k in st},
-                                    "found": [{"id": k, "sku": d["sku"], "short": short(k)} for k, d in found.items() if k not in lights],
-                                    "n": N, "phone": PHONE, "phone_ip": PHONE_IP, "version": VERSION, "claude": CLAUDE, "ask": ask_on, "untested": try_untested, "extra_dim": extra_dim, "fav_scenes": fav_scenes, "update": update.settings(APP_VERSION),
-                                    "lan": {"asked": lan_open(), "allowed": allowed, "fallback": allowed is False and fallback_app()}})
+            with lock:
+                scene_skus = {lights[k]["sku"] for k, s in st.items() if s["effect"] == "scene" and show in ("all", k)}
+            catalogs = {sku: scene_catalog(sku) for sku in scene_skus}
+            with lock:
+                snapshot = {
+                    "lights": {k: light_view(k, d, show in ("all", k), catalogs) for k, d in lights.items()},
+                    "found": [{"id": k, "sku": d["sku"], "short": short(k)} for k, d in list(found.items()) if k not in lights],
+                    "backend": backend.capabilities, "backend_revision": backend_revision,
+                    "unsupported": UNSUPPORTED, "n": N, "phone": PHONE, "phone_ip": PHONE_IP, "version": VERSION,
+                    "claude": CLAUDE, "ask": ask_on, "untested": try_untested, "extra_dim": extra_dim, "fav_scenes": fav_scenes,
+                    "lan": {"asked": lan_open(), "allowed": allowed, "fallback": allowed is False and fallback_app()},
+                }
+            snapshot["update"] = update.settings(APP_VERSION)
+            return self.reply(200, snapshot)
         if self.path == "/api/previews":
             return self.reply(200, PREVIEWS)
         if self.path.split("?")[0] in ("/", "/index.html"):
@@ -2055,6 +2404,9 @@ class H(BaseHTTPRequestHandler):
             if self.path == "/api/extra-dim":
                 set_extra_dim(body.get("enabled"))
                 return self.reply(200, {"ok": True})
+            if self.path == "/api/backend":
+                set_backend(body.get("enabled"))
+                return self.reply(200, {"ok": True})
             if self.path == "/api/untested":
                 set_try_untested(body.get("enabled"))
                 return self.reply(200, {"ok": True})
@@ -2081,7 +2433,7 @@ class H(BaseHTTPRequestHandler):
                 save_lights(body.get("lights"))
                 return self.reply(200, {"ok": True})
             if self.path == "/api/light/flash":
-                return self.reply(200, {"ok": True, "flashed": flash(str(body.get("id", "")))})
+                return self.reply(200, {"ok": True, "flashed": flash(str(body.get("id", "")), revision=body.get("backend_revision"))})
             if self.path == "/api/light/forget":
                 forget_light(str(body.get("id", "")))
                 return self.reply(200, {"ok": True})
@@ -2100,6 +2452,7 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(200, {"ok": True})
             if self.path == "/api/theme":
                 with lock:
+                    check_revision(body.get("backend_revision"))
                     if body.get("replace") and body.get("name") not in themes:
                         raise ValueError("That theme no longer exists. Save it as a new theme instead.")
                     selected = body.get("light")
@@ -2122,14 +2475,19 @@ class H(BaseHTTPRequestHandler):
                 chat["turns"] = []
                 return self.reply(200, {"ok": True})
             if self.path == "/api/ask/use":
-                ask_on = body.get("use") is True
                 with lock:
+                    require("assistant")
+                    ask_on = body.get("use") is True
                     save()
                 return self.reply(200, {"ok": True})
             if self.path == "/api/ask/stop":
                 stop_ask(str(body.get("id", "")))
                 return self.reply(200, {"ok": True})
             if self.path == "/api/ask":
+                with lock:
+                    check_revision(body.get("backend_revision"))
+                    require("assistant")
+                    revision = backend_revision
                 if not ask_on:
                     raise ValueError("Ask Claude is off. Turn it on in Settings.")
                 keys = ask_keys(body.get("light"))
@@ -2139,7 +2497,7 @@ class H(BaseHTTPRequestHandler):
                     with ask_guard:  # a Stop that lands now still wins: nothing is applied
                         if aid in ask_stopped:
                             raise AskStopped
-                        say, changed = apply_answer(answer, keys)
+                        say, changed = apply_answer(answer, keys, revision)
                 except AskStopped:
                     return self.reply(200, {"stopped": True})
                 finally:
@@ -2156,31 +2514,43 @@ class H(BaseHTTPRequestHandler):
             if not keys or any(k not in st for k in keys):
                 return self.reply(400, {"error": "That light was removed. Reload the page." if lights else "Set up a light first."})
             if self.path == "/api/play-scene":
-                play_scene(keys, body.get("scene"))
+                play_scene(keys, body.get("scene"), revision=body.get("backend_revision"))
+                return self.reply(200, {"ok": True})
+            if self.path == "/api/apply":
+                with lock:
+                    check_revision(body.get("backend_revision"))
+                    require("explicit_apply")
+                    for key in keys:
+                        validate_settings(key, look(st[key]))
+                    for key in keys:
+                        push(key, {"on": True, "brightness": st[key]["brightness"]}, remember=False, force=True, sync=True)
                 return self.reply(200, {"ok": True})
             if self.path == "/api/set":
                 settings = dict(body.get("settings", {}))
                 theme = body.get("theme")
                 with lock:
-                    changes = {k: light_settings(k, settings) for k in keys}
+                    check_revision(body.get("backend_revision"))
+                    changes = {k: validate_settings(k, settings) for k in keys}
                     if theme is not None:
                         if not isinstance(theme, str) or theme not in themes:
                             raise ValueError("That theme no longer exists. Pick a saved theme again.")
+                        validate_settings(keys[0], themes[theme])
                         fields = set(settings) - {"on"}
                         if not fields or fields - {"speed", "amount", "brightness"}:
                             raise ValueError("Only speed, amount and brightness can be auto-saved.")
                         updated = clean(dict(themes[theme], **{f: settings[f] for f in fields}))
                     for k, p in changes.items():
-                        push(k, p, persist=theme is None)
+                        push(k, p, persist=theme is None, force=body.get("complete") is True)
                     if theme is not None:
                         save_theme(theme, updated)
                     return self.reply(200, {"ok": True} | ({"theme": theme, "saved": themes[theme]} if theme is not None else {}))
             if self.path == "/api/undo":
                 with lock:
-                    if any(not st[k]["history"] for k in keys):
+                    check_revision(body.get("backend_revision"))
+                    if any(undo_index(k) is None for k in keys):
                         raise ValueError("Nothing to undo.")
                     for k in keys:
-                        light_settings(k, st[k]["history"][-1])
+                        validate_settings(k, st[k]["history"][undo_index(k)])
                     for k in keys:
                         undo(k)
                 return self.reply(200, {"ok": True})
@@ -2198,11 +2568,14 @@ class H(BaseHTTPRequestHandler):
                     save()
                 return self.reply(200, {"ok": True})
             if self.path == "/api/reconnect":
+                with lock:
+                    check_revision(body.get("backend_revision"))
+                    revision = backend_revision
                 seen = discover()
                 lost = [lights[k]["name"] for k in keys if k not in seen]
                 for k in keys:
                     if k in seen:
-                        reconnect(k)
+                        reconnect(k, revision=revision)
                 if lost:
                     raise ValueError(f"Could not find {' and '.join(lost)}. Check each light has power and LAN Control is on in the Govee Home app.")
                 return self.reply(200, {"ok": True})

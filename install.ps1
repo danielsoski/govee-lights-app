@@ -60,7 +60,7 @@ function Install-Lights {
     [System.IO.Compression.ZipFile]::ExtractToDirectory("$tmp/app.zip", "$tmp/app")
     $source = (Get-ChildItem "$tmp/app")[0].FullName
     if (-not (Test-Path "$source/server.py")) { throw 'Download is missing server.py' }
-    & $py -m py_compile "$source/server.py" "$source/launcher/launch.py" "$source/launcher/update.py" "$source/launcher/build.py"
+    & $py -m py_compile "$source/server.py" "$source/lighting_backends.py" "$source/launcher/launch.py" "$source/launcher/update.py" "$source/launcher/build.py"
     if ($LASTEXITCODE -ne 0) { throw 'Download contains invalid Python' }
     if (-not $UpdateOnly) {
       if (Test-Path $dir) {

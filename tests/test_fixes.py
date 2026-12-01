@@ -328,7 +328,7 @@ class FixChecks(unittest.TestCase):
             code, body = self.post("/api/reconnect", dict(light="all"))
         self.assertEqual(code, 400)
         self.assertIn("Second", body["error"])
-        reconnect.assert_called_once_with("a")
+        reconnect.assert_called_once_with("a", revision=app.backend_revision)
         self.assertEqual(app.st["b"]["error"], "not found")
 
     def test_discovery_closes_receiver_if_bind_fails(self):

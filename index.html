@@ -89,7 +89,9 @@
   .btn.dark { background:var(--ink); color:var(--on-ink); border-color:var(--ink); }
   .btn.quiet { background:none; border-color:transparent; }
   .btn.danger { color:var(--bad); }
-  .btn:disabled { opacity:.4; cursor:default; }
+  .switch:disabled, .power:disabled, .send:disabled, .btn:disabled, .tile:disabled, button[data-scene]:disabled, .backend-disabled { opacity:.4; cursor:default; }
+  .backend-disabled, .tile:disabled, button[data-scene]:disabled { pointer-events:none; }
+  button[data-scene]:disabled::after { animation-play-state:paused; }
   .btn .i { width:18px; height:18px; margin:0 -2px; }
   /* switch: a .power button, or a checkbox with .switch */
   .power, .switch { -webkit-appearance:none; appearance:none; width:52px; height:32px; margin:6px 0; border-radius:16px; border:0; background:var(--off); position:relative; cursor:pointer; flex:none; transition:background-color 200ms var(--ease-out); }
@@ -632,7 +634,7 @@
     <p class="wline">Optional. You can change these any time in Settings.</p>
     <div class="wextras">
       <label class="setrow" for="wDim"><span>Extra dim<small>Brightness goes below 1% with darker colors.</small></span><input type="checkbox" class="switch" role="switch" id="wDim" onchange="post('/api/extra-dim', {enabled:this.checked})"></label>
-      <label class="setrow" for="wUntested" id="wUntestedRow" hidden><span>Try untested models<small>Per-bulb effects on lights nobody has confirmed yet.</small></span><input type="checkbox" class="switch" role="switch" id="wUntested" onchange="post('/api/untested', {enabled:this.checked})"></label>
+      <label class="setrow" for="wUntested" id="wUntestedRow" hidden><span>Try untested models<small>Enable per-bulb control on models still being tested.</small></span><input type="checkbox" class="switch" role="switch" id="wUntested" onchange="post('/api/untested', {enabled:this.checked})"></label>
     </div>
     <button class="btn dark wgo" onclick="step(1)">Continue</button>
   </div>
@@ -677,6 +679,10 @@
     <div class="row" id="themeSave" style="margin:8px 0 12px" hidden><p class="hint grow" id="themeSaveHint" style="margin:0" aria-live="polite"></p><button class="btn" id="themeSaveBtn" onclick="saveThemeChanges()">Save changes</button></div>
     <div class="strip" id="strip" data-advanced></div>
     <p class="hint" id="sceneNote" hidden></p>
+    <div class="row" id="nativeApplyRow" style="margin-top:12px" hidden>
+      <button class="btn dark" id="nativeApply" onclick="applyPattern()">Apply</button>
+      <span class="hint" id="nativeStatus" role="status"></span>
+    </div>
     <div class="fold" id="paintFold" data-advanced><div><div class="paintbar" id="paintbar">
       <button class="sw" id="paintColor" aria-label="Paint color" title="Paint color"></button>
       <button class="btn dark" id="paintBtn" onclick="paint()">Paint</button>
@@ -688,6 +694,7 @@
   <div class="card" id="askCard" hidden>
     <div class="head"><h2>Ask Claude</h2><span class="row" style="gap:6px;flex-wrap:nowrap"><button class="linkbtn" id="newChat" hidden onclick="newChat()"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New chat</button>
       <button class="linkbtn" id="askClose" aria-label="Close Ask Claude" onclick="askOpen(false)"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></span></div>
+    <p class="hint" id="askBackendNote" hidden></p>
     <div class="logbox"><div class="log" id="log" hidden aria-live="polite"></div></div>
     <p class="chat-empty">Describe a look or a schedule, and Claude sets it up.</p>
     <form class="composer" id="askForm">
@@ -719,6 +726,7 @@
 
   <div class="card" id="fxCard" data-advanced>
     <h2>Effects</h2>
+    <p class="hint" id="effectsBackendNote" hidden></p>
     <div class="row fx" id="motionControls" data-advanced style="gap:16px;margin:0 0 16px">
       <div class="ctl grow"><label class="small" for="speed">Speed <b id="speedVal" aria-hidden="true"></b></label><input type="range" id="speed" min="0.1" max="4" step="0.05" value="1"></div>
       <div class="ctl grow"><label class="small" for="amount"><span id="amountLabel">Amount</span> <b id="amountVal" aria-hidden="true"></b></label><input type="range" id="amount" min="0.05" max="1" step="0.01" value="0.5"></div>
@@ -730,6 +738,7 @@
   <section data-page="themes" hidden>
   <div class="card">
     <h2>My themes</h2>
+    <p class="hint" id="themesBackendNote" hidden></p>
     <div class="grid" id="mythemes"></div>
     <div class="hint" id="themesHint">No themes yet. Tap “Save as theme” on Control.<span id="themesAsk" hidden> Or ask Claude: “save this as movie night”.</span></div>
   </div>
@@ -746,11 +755,12 @@
     <div class="card">
       <h2>Scenes</h2>
       <p class="hint">These play on the light itself, so they keep going when this computer is off.</p>
+      <p class="hint" id="scenesBackendNote" hidden></p>
       <p class="hint" id="sceneStatus" role="status"></p>
       <button class="linkbtn fav" id="favBtn" aria-pressed="false" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 4 2.4 5 5.4.6-4 3.7 1.1 5.3-4.9-2.7-4.9 2.7 1.1-5.3-4-3.7 5.4-.6z"/></svg><span></span></button>
       <div id="sceneFavs" hidden><h3>Favorites</h3><div class="tabs" id="sceneFavRow"></div></div>
       <div id="sceneCategories"></div>
-      <button class="linkbtn" onclick="loadOnlightScenes()">Reload scenes</button>
+      <button class="linkbtn" id="reloadScenes" onclick="loadOnlightScenes()">Reload scenes</button>
     </div>
   </section>
 
@@ -791,6 +801,7 @@
   <div class="card">
     <h2>Ask Claude</h2>
     <label class="setrow" for="askUse"><span id="askState">Make looks and timers by typing</span><input type="checkbox" class="switch" role="switch" id="askUse" onchange="useAsk(this.checked)" hidden></label>
+    <p class="hint" id="askSettingsBackendNote" hidden></p>
     <p class="hint" id="askGet" style="margin:0 0 4px" hidden>Needs <a href="https://docs.anthropic.com/en/docs/claude-code" target="_blank" rel="noopener">Claude Code</a> on this computer.</p>
   </div>
   <div class="card" id="account">
@@ -807,8 +818,9 @@
   <div class="card">
     <h2>App</h2>
     <div class="setrow"><span>Version<small id="appVersion"></small></span><button class="btn" id="checkUpdate" onclick="checkUpdates()">Check for updates</button></div>
-    <label class="setrow" for="tryUntested"><span>Try untested models<small>Per-bulb effects on lights nobody has confirmed yet</small></span><input type="checkbox" class="switch" role="switch" id="tryUntested" onchange="post('/api/untested', {enabled:this.checked})"></label>
+    <label class="setrow" for="tryUntested"><span>Try untested models<small>Enable per-bulb control on models still being tested.</small></span><input type="checkbox" class="switch" role="switch" id="tryUntested" onchange="post('/api/untested', {enabled:this.checked})"></label>
     <label class="setrow" for="extraDim"><span>Extra dim<small>Brightness goes below 1% with darker colors. White and Govee scenes stop at 1%.</small></span><input type="checkbox" class="switch" role="switch" id="extraDim" onchange="post('/api/extra-dim', {enabled:this.checked})"></label>
+    <label class="setrow" for="nativeStatic"><span>Native Static LAN Control (Experimental)<small>Set persistent static lighting patterns without continuous streaming. Real-time features are unavailable.</small></span><input type="checkbox" class="switch" role="switch" id="nativeStatic" onchange="changeBackend(this)"></label>
     <label class="setrow" for="themePick"><span>Appearance</span><select class="field" id="themePick" onchange="setTheme(this.value)"><option value="system">Match system</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
   </div>
   </section>
@@ -825,8 +837,9 @@
     <div class="seg" id="whenSeg"><button data-v="time">At a time</button><button data-v="sunset">At sunset</button></div>
     <div class="wheel" id="timeWheel" role="group" aria-label="Time"></div>
     <div class="ctl" id="offsetRow"><label class="small" for="offset"><b id="offsetVal" aria-hidden="true"></b></label><input type="range" id="offset" min="-120" max="120" step="5" value="0"></div>
+    <p class="hint" id="timerBackendNote" hidden></p>
     <p class="hint" id="noSun">Sunset needs your location. <button type="button" class="linkbtn" onclick="$('timerSheet').close(); showPage('settings')">Set it in Settings</button></p>
-    <div class="sheetrow" id="lookRow"><label for="timerLook">Look</label><select class="field" id="timerLook"></select></div>
+    <div class="sheetrow" id="lookRow"><label for="timerLook">Look</label><select class="field" aria-describedby="timerBackendNote" id="timerLook"></select></div>
     <div>
       <div class="sheetrow"><span class="group-title" id="tDaysTitle">Repeat</span><div class="chips" id="dayQuick"></div></div>
       <div class="days" id="days" role="group" aria-labelledby="tDaysTitle"></div>
@@ -883,7 +896,26 @@ const ASKS = {control: 'Make it slower and more gold…', themes: 'Save this as 
 const ids = () => state ? Object.keys(state.lights) : [];
 const lead = () => light === 'all' ? ids()[0] : light;  // "All" shows and edits from the first light
 const cur = () => state && state.lights[lead()];
-const advanced = () => (light === 'all' ? ids() : [lead()]).every(k => state?.lights[k]?.capabilities.razer);
+const selectedLights = () => (light === 'all' ? ids() : [lead()]).map(k => state?.lights[k]).filter(Boolean);
+const powerOn = () => !!cur()?.on || selectedLights().some(s => s.transmission === 'off_error');
+const feature = name => state?.backend?.[name] ?? (name !== 'explicit_apply');
+const advanced = () => selectedLights().every(s => s.capabilities.per_bulb);
+const canLight = () => selectedLights().length > 0 && selectedLights().every(s => s.capabilities.lighting);
+const canLook = (settings, targets = selectedLights()) => {
+  if (feature('streaming')) return true;
+  return (settings?.effect != null || (settings?.animation == null && settings?.scene == null)) && targets.length > 0 &&
+    targets.every(s => s.capabilities.effects.includes(settings?.effect ?? s.effect));
+};
+function backendNote(id, visible) {
+  const note = $(id);
+  note.hidden = !visible;
+  if (visible && note.textContent !== state.unsupported) note.textContent = state.unsupported;
+}
+function disableGroup(id, disabled) {
+  const group = $(id);
+  group.inert = disabled;
+  group.classList.toggle('backend-disabled', disabled);
+}
 const nameOf = k => (state && state.lights[k] || {}).name || '';
 const and = a => new Intl.ListFormat('en', {type:'conjunction'}).format(a);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -915,13 +947,29 @@ const where = () => light === 'all' ? 'all lights' : nameOf(light);
 const OFFLINE = 'Can’t reach the app. Check it’s still running on your computer.';
 async function post(path, body, okMsg) {
   try {
-    const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({light, ...body})});
+    const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({light, backend_revision: typeof state === 'undefined' ? undefined : state?.backend_revision, ...body})});
     const j = await r.json();
-    if (j.error) toast(j.error, true); else if (okMsg) toast(okMsg);
+    if (j.error) toast(j.error, true);
+    else if (okMsg) {
+      const native = typeof state !== 'undefined' && state?.backend?.explicit_apply;
+      const editorChange = path === '/api/undo' || path === '/api/set' && !body.theme;
+      toast(native && editorChange ? 'Editor updated' : okMsg);
+    }
     await refresh(); return j;
   } catch (e) { toast(OFFLINE, true); }
 }
-const set = (s, msg) => post('/api/set', {settings: s}, msg || `Updated ${where()}`);
+const set = (s, msg, complete = false) => {
+  if (!canLook(s)) return toast(state.unsupported, true);
+  return post('/api/set', {settings: s, complete}, msg || `Updated ${where()}`);
+};
+async function changeBackend(input) {
+  input.disabled = true;
+  try { await post('/api/backend', {enabled: input.checked}); }
+  finally { input.disabled = false; input.checked = feature('explicit_apply'); }
+}
+function applyPattern() {
+  if (feature('explicit_apply') && canLight()) return post('/api/apply', {}, 'Pattern queued');
+}
 const undo = () => post('/api/undo', {}, 'Went back one step');
 
 // previews: tiny strips animated from frames the server rendered with the real effect code
@@ -936,7 +984,7 @@ function animate() {
   const f = Math.floor(performance.now() / 83);
   clips = clips.filter(c => c.cv.isConnected);
   for (const {cv, frames} of clips) {
-    const ctx = cv.getContext('2d'), fr = frames[f % frames.length], w = cv.width / fr.length;
+    const ctx = cv.getContext('2d'), fr = frames[cv.parentElement.disabled ? 0 : f % frames.length], w = cv.width / fr.length;
     ctx.clearRect(0, 0, cv.width, cv.height);
     fr.forEach((c, i) => { ctx.fillStyle = `rgb(${c})`; ctx.beginPath(); ctx.arc(w * i + w / 2, 13, Math.min(w / 2 - 1.5, 8), 0, 7); ctx.fill(); });
   }
@@ -960,7 +1008,7 @@ let themesKey = '', savedThemes = {}, selectedThemes = {};
 async function playLook(name, settings, saved = false) {
   if (saved && !savedThemes[name]) return toast('That theme no longer exists. Pick another theme.', true);
   const keys = light === 'all' ? ids() : [light];
-  const result = await set({...(saved ? savedThemes[name] : settings), on:true}, `${name} on ${where()}`);
+  const result = await set({...(saved ? savedThemes[name] : settings), on:true}, `${name} on ${where()}`, true);
   if (result?.ok) { keys.forEach(k => selectedThemes[k] = saved ? name : null); themeSaveUI(); }
 }
 function themeSaveUI() {
@@ -970,7 +1018,7 @@ function themeSaveUI() {
     if (matches.length === 1) selectedThemes[k] = matches[0][0];
   }
   const name = selectedThemes[keys[0]], theme = savedThemes[name];
-  $('themeSave').hidden = !theme || !keys.every(k => selectedThemes[k] === name);
+  $('themeSave').hidden = !theme || !canLook(theme) || !keys.every(k => selectedThemes[k] === name);
   if ($('themeSave').hidden) return;
   const fields = Object.keys(theme), s = cur();
   const shared = keys.every(k => fields.every(f => same(state.lights[k]?.[f], s[f])));
@@ -1007,7 +1055,7 @@ async function loadThemes() {
     more.innerHTML = '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/></svg>';
     more.onclick = e => themeMenu(more, e.detail > 0); w.appendChild(more);
   });
-  themeSaveUI();
+  syncLookTiles(); themeSaveUI();
 }
 // one small menu for every theme: opens under its "…", closes on a tap outside or Escape
 let menuFor = null, menuClosedAt = 0;
@@ -1083,7 +1131,7 @@ const offsetOf = spec => +(spec.slice(6) || 0);
 const sunsetSpec = m => m ? `sunset${m > 0 ? '+' : ''}${m}` : 'sunset';
 const offsetWords = m => m ? `Sunset ${m < 0 ? '−' : '+'}${Math.abs(m)} min` : 'Sunset';
 const timeOf = spec => !spec.startsWith('sunset') ? spec : sunsetToday ? hhmm((mins(sunsetToday) + offsetOf(spec) + 1440) % 1440) : null;
-const availableLook = n => advanced() || [...document.querySelectorAll('[data-look]')].some(b => {
+const availableLook = n => !feature('streaming') || advanced() || [...document.querySelectorAll('[data-look]')].some(b => {
   const p = JSON.parse(b.dataset.look); return b.textContent === n && p.effect === 'solid' && p.colors?.length === 1;
 });
 const hasLook = n => lookNames.themes.includes(n) || lookNames.presets.includes(n);
@@ -1213,8 +1261,18 @@ function openTimer(k = light, t, twins) {
   draft = t ? {...t, k, twins, days: [...t.days], theme: hasLook(t.theme) ? t.theme : ''} : {k, time: '18:00', action: 'on', days: [...EVERY], enabled: true, theme: ''};
   $('timerTitle').textContent = (t ? 'Edit timer' : 'Add timer') + (k === 'all' ? ' for all lights' : ids().length > 1 ? ' for ' + nameOf(k) : '');
   $('delTimer').hidden = !t;
-  const group = (name, items) => { const g = document.createElement('optgroup'); g.label = name; g.append(...items.map(n => new Option(n, n))); return items.length ? [g] : []; };
+  const group = (name, items) => {
+    const g = document.createElement('optgroup'); g.label = name;
+    g.append(...items.map(n => {
+      const option = new Option(n, n), preset = [...document.querySelectorAll('[data-look]')].find(b => b.textContent === n);
+      const targets = (k === 'all' ? ids() : [k]).map(id => state.lights[id]).filter(Boolean);
+      option.disabled = !canLook(savedThemes[n] || (preset && JSON.parse(preset.dataset.look)), targets);
+      return option;
+    }));
+    return items.length ? [g] : [];
+  };
   $('timerLook').replaceChildren(new Option('Last look', ''), ...group('My themes', lookNames.themes.filter(availableLook)), ...group('Presets', lookNames.presets.filter(availableLook)));
+  backendNote('timerBackendNote', [...$('timerLook').options].some(o => o.disabled));
   $('timerSheet').showModal(); drawSheet();
 }
 function drawSheet() {
@@ -1536,46 +1594,84 @@ function placeMotionControls() {
 }
 compactControls.addEventListener('change', () => { askOpen(false); placeMotionControls(); }); placeMotionControls();
 let shownColors = '', wasWhite = false;
+function syncLookTiles() {
+  const streaming = feature('streaming'), full = advanced();
+  document.querySelectorAll('#groups .tile, #mythemes .tile').forEach(b => {
+    const p = JSON.parse(b.dataset.look);
+    b.disabled = !canLook(p);
+    (b.closest('.wrap') || b).hidden = streaming && !full && p.effect !== 'white' &&
+      (p.effect !== 'solid' || p.colors?.length !== 1);
+  });
+  document.querySelectorAll('#effects .tile').forEach(b => b.disabled = !canLook({effect: b.dataset.e}));
+  backendNote('themesBackendNote', !streaming);
+}
+function syncBackend() {
+  const streaming = feature('streaming'), native = feature('explicit_apply'), assistant = feature('assistant');
+  $('nativeStatic').checked = native;
+  $('askUse').disabled = !assistant;
+  $('askText').disabled = $('askBtn').disabled = !assistant;
+  disableGroup('chips', !assistant);
+  backendNote('askBackendNote', !assistant);
+  backendNote('askSettingsBackendNote', !assistant);
+  backendNote('effectsBackendNote', !streaming);
+  backendNote('scenesBackendNote', !feature('scenes'));
+  $('reloadScenes').disabled = !feature('scenes');
+}
 function syncControls() {
+  if (!state) return;
+  syncBackend();
   const s = cur(); if (!s) return;
   themeSaveUI();
   const own = {rainbow: 'Rainbow makes its own colors. Pick another effect to use these.', custom: 'These are the colors of this animation. Change one and the animation uses it.', white: 'White is on. Pick a color or an effect to go back to colors.'}[s.effect];
   $('colorsNote').textContent = own || ''; $('colorsNote').hidden = !own;
   const full = advanced();
-  document.body.classList.toggle('basic', !full);
-  const here = (light === 'all' ? ids() : [lead()]).map(k => state.lights[k]);
+  const streaming = feature('streaming'), lighting = canLight();
+  document.body.classList.toggle('basic', streaming && !full);
+  const here = selectedLights();
   const m = here.find(l => !l.capabilities.razer) || here.find(l => l.untested);
-  const note = !m ? '' : m.capabilities.razer ? 'Untested model. Colors stretched, flat or dark? Change its bulbs in Manage lights.'
+  const unverified = here.find(l => l.capabilities.native_support !== 'verified');
+  const note = !streaming ? !unverified ? '' : unverified.capabilities.native_support === 'unverified'
+    ? (unverified.capabilities.lighting ? 'Unverified native profile. Check that every segment responds as expected.' : 'Unverified native profile. Enable Try untested models in Settings to test it.')
+    : 'Native static LAN control has no profile for this model.'
+    : !m ? '' : m.capabilities.razer ? 'Untested model. Colors stretched, flat or dark? Change its bulbs in Manage lights.'
     : m.untested ? 'This light shows one color at a time. For bulb-by-bulb effects, turn on Try untested models in Settings.'
     : m.known ? 'This light shows one color at a time.' : 'This light shows one color at a time. Its model isn’t tested here yet.';
   if ($('basicText').textContent !== note) $('basicText').textContent = note;
-  $('basicNote').hidden = !note; $('modelReport').hidden = !m || m.known && !m.capabilities.razer;
+  $('basicNote').hidden = !note; $('modelReport').hidden = !streaming || !m || m.known && !m.capabilities.razer;
   if (m) $('modelReport').href = 'https://github.com/SaarthurR/govee-lights-app/issues/new?template=model-report.yml&model=' + encodeURIComponent(m.sku);
+  disableGroup('colorCard', !lighting);
+  $('power').disabled = $('bright').disabled = !lighting;
+  $('nativeApplyRow').hidden = !feature('explicit_apply');
+  $('nativeApply').disabled = !lighting;
+  const transmission = here.some(l => l.transmission === 'off_error') ? 'Power off failed. Use the power toggle to retry.'
+    : here.some(l => l.transmission === 'error') ? 'Transmission failed. Click Apply to retry.'
+    : here.some(l => l.transmission === 'queued') ? 'Sending pattern…'
+    : here.every(l => l.transmission === 'sent') ? 'Command Sent.'
+    : lighting ? 'Click Apply to send the full pattern.' : '';
+  if ($('nativeStatus').textContent !== transmission) $('nativeStatus').textContent = transmission;
   $('chips').hidden = !full && page === 'control';
-  $('liveCard').classList.toggle('off', !s.on); $('powerLabel').textContent = s.on ? 'On' : 'Off';
+  const on = powerOn();
+  $('liveCard').classList.toggle('off', !on); $('powerLabel').textContent = on ? 'On' : 'Off';
   const all = light === 'all' ? `Changes go to ${and(ids().map(nameOf))}. Showing ${nameOf(lead())}’s settings.` : '';
   if ($('allNote').textContent !== all) $('allNote').textContent = all;
   $('allNote').hidden = !all;
-  document.querySelectorAll('#groups .tile, #mythemes .wrap').forEach(b => {
-    const p = JSON.parse((b.dataset.look ? b : b.querySelector('.tile')).dataset.look);
-    b.hidden = !full && p.effect !== 'white' && (p.effect !== 'solid' || p.colors?.length !== 1);
-  });
+  syncLookTiles();
   if (N !== (full ? s.capabilities.bulbs : 0)) {
     N = full ? s.capabilities.bulbs : 0; sel.clear(); last = null; $('strip').replaceChildren();
     buildStrip();
   }
-  $('power').classList.toggle('on', !!s.on); $('power').setAttribute('aria-pressed', !!s.on);
-  $('undo').disabled = !s.undo;
+  $('power').classList.toggle('on', on); $('power').setAttribute('aria-pressed', on);
+  $('undo').disabled = !lighting || (streaming ? !s.undo : here.some(l => !l.undo));
   const down = (light === 'all' ? ids() : [light]).filter(k => state.lights[k] && state.lights[k].error).map(nameOf);
-  alertUI(down.length ? `${and(down)} stopped responding.` : s.paused && !['scene', 'white'].includes(s.effect) ? 'Something else changed this light. Streaming is paused. Tap a look or Reconnect to resume.' : '', true);
+  alertUI(down.length ? `${and(down)} stopped responding.` : streaming && s.paused && !['scene', 'white'].includes(s.effect) ? 'Something else changed this light. Streaming is paused. Tap a look or Reconnect to resume.' : '', true);
   document.querySelectorAll('#effects .tile').forEach(b => b.classList.toggle('on', b.dataset.e === s.effect));
   document.querySelectorAll('#groups .tile, #mythemes .tile').forEach(b => { const p = JSON.parse(b.dataset.look); b.classList.toggle('on', Object.keys(p).every(k => same(p[k], s[k]))); });
   markOnlightScene();
   $('amountLabel').textContent = AMOUNT[s.effect] || 'Amount';
-  $('speed').disabled = NO_SPEED.includes(s.effect); $('amount').disabled = !AMOUNT[s.effect];
-  const white = s.effect === 'white'; $('whiteBtn').classList.toggle('dark', white); $('whiteBtn').setAttribute('aria-pressed', white); $('whiteBtn').textContent = white ? 'Turn white off' : 'Use white'; $('whiteState').textContent = white ? `On at ${s.kelvin}K` : 'The light’s own white LEDs'; $('colors').classList.toggle('idle', white); if (white && !wasWhite) fold($('whiteBox'), true); wasWhite = white;  // opens once when white starts, so it can still be closed
+  $('speed').disabled = !streaming || NO_SPEED.includes(s.effect); $('amount').disabled = !streaming || !AMOUNT[s.effect];
+  const white = s.effect === 'white'; $('whiteBtn').classList.toggle('dark', white); $('whiteBtn').setAttribute('aria-pressed', white); $('whiteBtn').textContent = white ? 'Turn white off' : 'Use white'; $('whiteState').textContent = white ? `On at ${s.kelvin}K` : (streaming ? 'The light’s own white LEDs' : 'White mixed from RGB'); $('colors').classList.toggle('idle', white); if (white && !wasWhite) fold($('whiteBox'), true); wasWhite = white;  // opens once when white starts, so it can still be closed
   [['bright', toSlider(s.brightness)], ['speed', s.speed], ['amount', s.amount], ['kelvin', s.kelvin || 2700]].forEach(([id, v]) => { const r = $(id); if (!holding(r)) { r.value = v; slid(r); } });
-  if (full) adaptEffects();
+  if (full && feature('streaming')) adaptEffects();
   const anim = s.effect === 'custom' && s.animation;
   const cs = anim ? animColors(anim) : full ? s.colors : s.colors.slice(0, 1);
   const key = JSON.stringify([full, cs, !!anim]);
@@ -1592,12 +1688,13 @@ function draw() {
 }
 function selectEvery(k) { sel.clear(); for (let i = 0; i < N; i += k) sel.add(i); draw(); }
 async function paint() {
-  if (!sel.size) return;
+  if (!sel.size || !canLight()) return;
+  const revision = state.backend_revision, streaming = feature('streaming');
   const c = hex(paintHex()), picks = [...sel], n = picks.length; sel.clear(); draw();
   const keys = light === 'all' ? ids() : [light];
   for (const k of keys) {  // each light keeps its own unselected bulbs
     const bulbs = (state.lights[k].frame || []).map(x => [...x]); picks.forEach(i => { if (i < bulbs.length) bulbs[i] = c; });
-    await post('/api/set', {light: k, settings: {effect:'paint', bulbs, on:true}}, k === keys.at(-1) ? `Painted ${n} bulb${n > 1 ? 's' : ''}. Pick any effect to make it move again` : null);
+    await post('/api/set', {light: k, backend_revision: revision, settings: {effect:'paint', bulbs, on:true}}, k === keys.at(-1) ? `Painted ${n} bulb${n > 1 ? 's' : ''}${streaming ? '. Pick any effect to make it move again' : ''}` : null);
   }
 }
 
@@ -1716,16 +1813,22 @@ function sceneBtn(name) {
   const b = document.createElement('button'); b.textContent = name; b.dataset.scene = name;
   const pal = scenePalettes[name];  // no palette: no strip. The first color closes the loop
   if (pal) { b.classList.add('pal'); b.style.setProperty('--pal', `linear-gradient(90deg, ${[...pal, pal[0]].map(c => `rgb(${c})`).join(', ')})`); }
-  b.onclick = async () => { b.disabled = true; await post('/api/play-scene', {scene:name}, `Playing ${name} on ${where()}`); b.disabled = false; };
+  b.disabled = !feature('scenes');
+  b.onclick = async () => {
+    if (!feature('scenes')) return;
+    b.disabled = true;
+    await post('/api/play-scene', {scene:name}, `Playing ${name} on ${where()}`);
+    b.disabled = !feature('scenes');
+  };
   return b;
 }
 function markOnlightScene() {
   const keys = light === 'all' ? ids() : [light], favs = (state?.fav_scenes || []).filter(n => sceneNames.has(n));
   if (favs.join('\n') !== favKey) { favKey = favs.join('\n'); $('sceneFavs').hidden = !favs.length; $('sceneFavRow').replaceChildren(...favs.map(sceneBtn)); }
   const playing = keys.length > 0 && keys.every(k => state?.lights[k]?.effect === 'scene' && state.lights[k].scene === state.lights[keys[0]].scene) ? state.lights[keys[0]].scene : '';
-  document.querySelectorAll('[data-scene]').forEach(b => { const on = b.dataset.scene === playing; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  document.querySelectorAll('[data-scene]').forEach(b => { const on = b.dataset.scene === playing; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); b.disabled = !feature('scenes'); });
   const fav = (state?.fav_scenes || []).includes(playing), fb = $('favBtn');
-  fb.hidden = !sceneNames.has(playing);
+  fb.hidden = !sceneNames.has(playing); fb.disabled = !feature('scenes');
   fb.setAttribute('aria-pressed', fav); fb.lastChild.textContent = fav ? `${playing} is in Favorites` : `Add ${playing} to Favorites`;
   fb.onclick = async () => { await post('/api/fav-scene', {scene:playing, on:!fav}, fav ? `Removed ${playing} from Favorites` : `Added ${playing} to Favorites`); };
 }
@@ -1739,7 +1842,7 @@ async function loadOnlightScenes() {
     if (j.error) { $('sceneStatus').textContent = j.error; return; }
     scenePalettes = j.palettes || {}; favKey = null;
     const count = j.categories.reduce((n, c) => n + c.scenes.length, 0);
-    $('sceneStatus').textContent = j.offline ? (count ? 'Offline. Showing saved scenes.' : 'Offline. Load scenes once while connected to the internet.') : count ? '' : light === 'all' ? 'These lights have no scenes in common. Pick one light.' : 'This light has no scenes.';
+    $('sceneStatus').textContent = !feature('scenes') ? '' : j.offline ? (count ? 'Offline. Showing saved scenes.' : 'Offline. Load scenes once while connected to the internet.') : count ? '' : light === 'all' ? 'These lights have no scenes in common. Pick one light.' : 'This light has no scenes.';
     j.categories.filter(c => c.scenes.length).forEach(c => {
       const h = document.createElement('h3'); h.textContent = c.name;
       const row = document.createElement('div'); row.className = 'tabs';
@@ -1834,7 +1937,7 @@ function lightRow(id, label, name, extra, isNew, bulbs) {
   const inp = document.createElement('input'); inp.className = 'field'; inp.id = 'nm-' + id; inp.value = name; inp.maxLength = 30;
   inp.autocomplete = 'off'; inp.dataset.id = id; if (isNew) inp.dataset.isNew = 1; inp.setAttribute('aria-label', `Name for ${label}`);
   inp.oninput = () => { typed[id] = inp.value; inp.removeAttribute('aria-invalid'); };
-  const f = document.createElement('button'); f.className = 'btn'; f.textContent = 'Flash'; f.title = 'Blink this light so you can see which one it is';
+  const f = document.createElement('button'); f.disabled = !feature('identify'); f.className = 'btn'; f.textContent = 'Flash'; f.title = 'Blink this light so you can see which one it is';
   f.setAttribute('aria-label', `Flash ${label}: blink it so you can see which one it is`); f.onclick = () => flash(id, f);
   line.append(inp, f, extra); r.append(l, line);
   if (bulbs) {  // strings can be unplugged or added, so the user sets the real count
@@ -1848,11 +1951,11 @@ function lightRow(id, label, name, extra, isNew, bulbs) {
 async function flash(id, b) {
   b.disabled = true; b.textContent = 'Flashing…';
   await post('/api/light/flash', {id}, null);
-  b.disabled = false; b.textContent = 'Flash';
+  b.disabled = !feature('identify'); b.textContent = 'Flash';
 }
 function drawSetup() {
   if (!state) return;
-  const saved = ids(), found = state.found, key = JSON.stringify([saved, found, govee.devices, scanning, !!wsteps]);
+  const saved = ids(), found = state.found, key = JSON.stringify([saved, found, govee.devices, scanning, !!wsteps, state.backend_revision]);
   if (key === setupKey) return; setupKey = key;
   const used = new Set(saved.map(nameOf)), next = () => { let n = 1; while (used.has(`Light ${n}`)) n++; used.add(`Light ${n}`); return `Light ${n}`; };
   const rows = saved.map(k => {
@@ -1870,6 +1973,7 @@ function drawSetup() {
   $('setupIntro').textContent = scanning ? 'Looking for lights on your Wi-Fi…' : wsteps ? (rows.length ? 'Tap Flash to blink a light and see which one it is, then give it a name.' : '')
     : found.length ? (first ? 'Found on your Wi-Fi. Tap Flash to blink a light and see which one it is, then give it a name you’ll recognize.' : 'New lights found on your Wi-Fi. Tap Flash to see which one is which, then tick the ones to add.')
     : first ? 'The app looks for Govee lights on your Wi-Fi.' : 'Rename a light, or forget one you no longer use. Flash blinks a light so you can see which one it is. To add a light, turn on LAN Control for it, then tap Scan again.';
+  if (rows.length && !scanning && !feature('identify')) $('setupIntro').textContent = state.unsupported;
   $('setupIntro').classList.toggle('scanning', scanning); $('setupIntro').hidden = !$('setupIntro').textContent;
   $('setupList').hidden = $('setupBtns').hidden = scanning;
   $('setupEmpty').hidden = !first || found.length > 0 || scanning;
@@ -1909,14 +2013,14 @@ $('tabs').onkeydown = e => {  // arrow keys move between lights, as in any tab l
   const d = {ArrowRight: 1, ArrowLeft: -1}[e.key], bs = [...$('tabs').children], i = bs.indexOf(e.target); if (!d || i < 0) return;
   const b = bs[(i + d + bs.length) % bs.length]; b.focus(); pickTab(b.dataset.k); e.preventDefault();
 };
-$('power').onclick = () => { const on = !(cur() && cur().on); set({on}, `${where()} turned ${on ? 'on' : 'off'}`); };
+$('power').onclick = () => { const on = !powerOn(); set({on}, `${where()} turned ${on ? 'on' : 'off'}`); };
 $('bright').onchange = () => adjustSetting({brightness: fromSlider(+$('bright').value), ...(cur()?.on ? {} : {on: true})}, 'brightness');
-$('speed').onchange = () => adjustSetting({speed: +$('speed').value}, 'speed');
+$('speed').onchange = () => feature('streaming') && adjustSetting({speed: +$('speed').value}, 'speed');
 const setWhite = () => set({effect: 'white', kelvin: +$('kelvin').value, on: true}, `White ${$('kelvin').value}K on ${where()}`);
 $('kelvin').onchange = setWhite;
 // white off: back to the effect from before white, with the colors at the top
 const toggleWhite = () => { const s = cur(); if (s?.effect !== 'white') return setWhite(); set({effect: s.before_white || 'solid'}, `White off on ${where()}`); };
-$('amount').onchange = () => adjustSetting({amount: +$('amount').value}, 'amount');
+$('amount').onchange = () => feature('streaming') && adjustSetting({amount: +$('amount').value}, 'amount');
 // chat: the server keeps the last few turns and forgets them after 20 quiet minutes
 let chatTimer;
 function bubble(who, text, isNew) {
@@ -1940,6 +2044,7 @@ function expireIn(s) { clearTimeout(chatTimer); if (s) chatTimer = setTimeout(()
 async function newChat() { const j = await post('/api/chat/clear', {}, 'New chat'); if (j && j.ok) drawChat({turns: []}); }
 // asking = the id of the ask Claude is working on; the button is Stop while it works and the box is empty
 async function ask(text, mine) {  // mine = its bubble, already shown dimmed while it waited in the queue
+  if (state?.backend?.assistant === false) return;
   if (asking) return wait(text);
   const id = Math.random().toString(36).slice(2); asking = id;
   if (mine) mine.classList.remove('queued'); else $('askText').value = '';
@@ -2098,9 +2203,27 @@ function drawUpdate() {
     updShown = u.available.version; showUpdate('available');  // once per page load; Later skips this release
   }
 }
-let disconnected = false, serverVersion = '';
+let disconnected = false, serverVersion = '', refreshRequest = 0, lastRefresh = 0;
 async function refresh(quick) {  // quick = only the bulbs; the rest of the page syncs every 4th poll
-  try { state = await (await fetch('/api/state?light=' + encodeURIComponent(light || 'all'))).json(); draw(); }
+  const request = ++refreshRequest;
+  try {
+    const next = await (await fetch('/api/state?light=' + encodeURIComponent(light || 'all'))).json();
+    if (request < lastRefresh && (next.backend_revision ?? 0) <= (state?.backend_revision ?? 0)) return;
+    if (next.backend_revision < state?.backend_revision && next.update?.version === state.update?.version) return;
+    lastRefresh = Math.max(request, lastRefresh);
+    const switched = state?.backend_revision !== undefined && next.backend_revision !== state.backend_revision;
+    state = next;
+    if (switched) {
+      colorSession++; colorPending = null; $('colorPicker').hidePopover();
+      selectedThemes = Object.fromEntries(ids().map(k => [k, null]));
+      sel.clear(); last = null; shownColors = '';
+      if ($('timerSheet').open) $('timerSheet').close();
+      if (!feature('assistant') && asking) stopAsk();
+      if (!feature('assistant') && $('askCard').classList.contains('open')) askOpen(false);
+    }
+    draw();
+    if (quick && switched) syncControls();
+  }
   catch (e) { if (updStep === 'installing') return;  // the app is restarting on the new version
     disconnected = true; alertUI('Can’t reach the app. Check this computer is awake and on the same Wi-Fi.', false); return; }
   if (disconnected) { alertUI('', false); disconnected = false; }
